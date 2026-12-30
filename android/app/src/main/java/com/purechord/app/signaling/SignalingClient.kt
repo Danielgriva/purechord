@@ -66,10 +66,18 @@ class SignalingClient(
     private val scope: CoroutineScope,
     private val onEvent: (SignalingEvent) -> Unit,
 ) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+    private val restClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    private val wsClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val peerId: String = UUID.randomUUID().toString()
@@ -97,7 +105,7 @@ class SignalingClient(
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
 
-            client.newCall(req).execute().use { res ->
+            restClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     return@withContext IceConfigResult(fallback, false)
                 }
@@ -160,7 +168,7 @@ class SignalingClient(
         val url = "$wsBase/ws/room/$currentRoomHash?peerId=$peerId&name=$encodedName"
 
         val request = Request.Builder().url(url).build()
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        webSocket = wsClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttempt = 0
                 onEvent(SignalingEvent.SocketState(connected = true, reconnecting = false))

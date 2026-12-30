@@ -121,6 +121,7 @@ class PureChordEngine(
     private var callActive: Boolean = false
 
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private var joinJob: Job? = null
     private var statsJob: Job? = null
     private var timerJob: Job? = null
 
@@ -242,8 +243,10 @@ class PureChordEngine(
             includeCamera = startWithVideo,
         )
 
-        scope.launch {
+        joinJob?.cancel()
+        joinJob = scope.launch {
             val iceResult = signalingClient.fetchIceServers(roomHash)
+            if (!callActive) return@launch
             iceServers = iceResult.iceServers
             turnAvailable = iceResult.turnEnabled
             _state.update {
@@ -254,6 +257,7 @@ class PureChordEngine(
             }
 
             rtcExecutor.execute {
+                if (!callActive) return@execute
                 try {
                     buildMediaStackLocked(settings, startWithVideo)
                     createPeerConnectionLocked()
@@ -268,6 +272,8 @@ class PureChordEngine(
 
     fun leaveRoom() {
         callActive = false
+        joinJob?.cancel()
+        joinJob = null
         statsJob?.cancel()
         timerJob?.cancel()
         signalingClient.disconnect()

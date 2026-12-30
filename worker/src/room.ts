@@ -156,19 +156,182 @@ function parseSignalPayload(raw: unknown): SignalPayload | null {
 	return null;
 }
 
-export class StudioRoom extends DurableObject {
+export interface IceServerEntry {
+	urls: string | Array<string>;
+	username?: string;
+	credential?: string;
+}
+
+export interface TurnResult {
+	iceServers: Array<IceServerEntry>;
+	turnEnabled: boolean;
+	ttl: number;
+	cached: boolean;
+}
+
+interface TurnApiResponse {
+	iceServers: Array<IceServerEntry>;
+}
+
+const FALLBACK_STUN_SERVERS: Array<IceServerEntry> = [
+	{
+		urls: [
+			"stun:stun.cloudflare.com:3478",
+			"stun:stun.cloudflare.com:443",
+			"stun:stun.l.google.com:19302",
+		],
+	},
+];
+
+function parseIceServersJson(raw: string): Array<IceServerEntry> | null {
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (!Array.isArray(parsed)) {
+			return null;
+		}
+		const entries: Array<IceServerEntry> = [];
+		for (const item of parsed) {
+			if (!isObject(item) || !("urls" in item)) {
+				continue;
+			}
+			const urls = item.urls;
+			let validUrls: string | Array<string> | null = null;
+			if (typeof urls === "string") {
+				validUrls = urls;
+			} else if (Array.isArray(urls) && urls.every((u): u is string => typeof u === "string")) {
+				validUrls = urls;
+			}
+			if (!validUrls) {
+				continue;
+			}
+			entries.push({
+				urls: validUrls,
+				username:
+					"username" in item && typeof item.username === "string" ? item.username : undefined,
+				credential:
+					"credential" in item && typeof item.credential === "string" ? item.credential : undefined,
+			});
+		}
+		return entries;
+	} catch {
+		return null;
+	}
+}
+
+export class StudioRoom extends DurableObject<Cloudflare.Env> {
 	constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
 		super(ctx, env);
 		// Answer keepalive pings at the edge without waking the Durable Object.
 		this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 	}
 
+	async getTurnIceServers(roomHint: string): Promise<TurnResult> {
+		const keyId = this.env.TURN_KEY_ID;
+		const apiToken = this.env.TURN_KEY_API_TOKEN;
+		if (!keyId || !apiToken) {
+			return {
+				iceServers: FALLBACK_STUN_SERVERS,
+				turnEnabled: false,
+				ttl: 3600,
+				cached: false,
+			};
+		}
+
+		this.ctx.storage.sql.exec(`
+			CREATE TABLE IF NOT EXISTS turn_cache (
+				id INTEGER PRIMARY KEY CHECK (id = 1),
+				payload TEXT NOT NULL,
+				expires_at INTEGER NOT NULL
+			)
+		`);
+
+		const now = Date.now();
+		const rows = this.ctx.storage.sql
+			.exec<{ payload: string; expires_at: number }>(
+				"SELECT payload, expires_at FROM turn_cache WHERE id = 1",
+			)
+			.toArray();
+		const cached = rows[0];
+		if (cached && cached.expires_at > now + 3_600_000) {
+			const parsed = parseIceServersJson(cached.payload);
+			if (parsed && parsed.length > 0) {
+				return {
+					iceServers: parsed,
+					turnEnabled: true,
+					ttl: Math.floor((cached.expires_at - now) / 1000),
+					cached: true,
+				};
+			}
+		}
+
+		try {
+			const res = await fetch(
+				`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
+				{
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${apiToken}`,
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						ttl: 86_400,
+						customIdentifier: `room_${roomHint.slice(0, 16)}`,
+					}),
+					signal: AbortSignal.timeout(3500),
+				},
+			);
+
+			if (!res.ok) {
+				console.warn(JSON.stringify({ event: "do_turn_error", status: res.status }));
+				return {
+					iceServers: FALLBACK_STUN_SERVERS,
+					turnEnabled: false,
+					ttl: 3600,
+					cached: false,
+				};
+			}
+
+			const data = await res.json<TurnApiResponse>();
+			const expiresAt = now + 43_200_000;
+			this.ctx.storage.sql.exec(
+				"INSERT OR REPLACE INTO turn_cache (id, payload, expires_at) VALUES (1, ?, ?)",
+				JSON.stringify(data.iceServers),
+				expiresAt,
+			);
+
+			return {
+				iceServers: data.iceServers,
+				turnEnabled: true,
+				ttl: 43_200,
+				cached: false,
+			};
+		} catch (error) {
+			console.error(
+				JSON.stringify({
+					event: "do_turn_timeout_or_error",
+					message: error instanceof Error ? error.message : String(error),
+				}),
+			);
+			return {
+				iceServers: FALLBACK_STUN_SERVERS,
+				turnEnabled: false,
+				ttl: 3600,
+				cached: false,
+			};
+		}
+	}
+
 	async fetch(request: Request): Promise<Response> {
+		const url = new URL(request.url);
+		if (url.pathname === "/turn-cache") {
+			const hint = url.searchParams.get("hint") ?? "default";
+			const result = await this.getTurnIceServers(hint);
+			return Response.json(result);
+		}
+
 		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
 			return Response.json({ error: "Expected WebSocket upgrade" }, { status: 426 });
 		}
-
-		const url = new URL(request.url);
 		const requestedPeerId = (url.searchParams.get("peerId") ?? "")
 			.replaceAll(/[^a-zA-Z0-9_-]/g, "")
 			.slice(0, 48);

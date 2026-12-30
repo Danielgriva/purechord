@@ -1,11 +1,12 @@
 import { env } from "cloudflare:workers";
 import { StudioRoom } from "./room.ts";
+import type { IceServerEntry, TurnResult } from "./room.ts";
 import { renderWebCompanionHtml } from "./webCompanion.ts";
 
 export { StudioRoom };
 
 const ROOM_HASH_PATTERN = /^[a-zA-Z0-9_-]{4,64}$/;
-const FALLBACK_ICE_SERVERS = [
+const FALLBACK_ICE_SERVERS: Array<IceServerEntry> = [
 	{
 		urls: [
 			"stun:stun.cloudflare.com:3478",
@@ -15,18 +16,11 @@ const FALLBACK_ICE_SERVERS = [
 	},
 ];
 
-// Reused across warm isolate requests per Cloudflare Realtime TURN guidance.
-let turnCookie: string | undefined;
-
-interface IceServerEntry {
-	urls: string | Array<string>;
-	username?: string;
-	credential?: string;
-}
-
-interface IceServerResponse {
+// Warm isolate cache (eliminates subrequest latency across all edge PoPs).
+let isolateTurnCache: {
 	iceServers: Array<IceServerEntry>;
-}
+	expiresAt: number;
+} | null = null;
 
 interface IceServerRequestBody {
 	roomHash?: string;
@@ -41,7 +35,74 @@ function corsHeaders(request: Request): Headers {
 	return headers;
 }
 
+async function fetchTurnWithHardTimeout(roomHash: string): Promise<TurnResult> {
+	const now = Date.now();
+	if (isolateTurnCache && isolateTurnCache.expiresAt > now + 3_600_000) {
+		return {
+			iceServers: isolateTurnCache.iceServers,
+			turnEnabled: true,
+			ttl: Math.floor((isolateTurnCache.expiresAt - now) / 1000),
+			cached: true,
+		};
+	}
+
+	const keyId = env.TURN_KEY_ID;
+	const apiToken = env.TURN_KEY_API_TOKEN;
+	if (!keyId || !apiToken) {
+		return {
+			iceServers: FALLBACK_ICE_SERVERS,
+			turnEnabled: false,
+			ttl: 3600,
+			cached: false,
+		};
+	}
+
+	// Route TURN credential minting + 12-hour SQLite cache to a US-West DO
+	// so edge PoPs with slow/stalled routes to rtc.live.cloudflare.com never hang.
+	const stubId = env.STUDIO_ROOM.idFromName("__global_turn_cache__");
+	const stub = env.STUDIO_ROOM.get(stubId, { locationHint: "wnam" });
+
+	const fallbackResult: TurnResult = {
+		iceServers: FALLBACK_ICE_SERVERS,
+		turnEnabled: false,
+		ttl: 3600,
+		cached: false,
+	};
+
+	const fallbackTimeout = new Promise<TurnResult>((resolve) => {
+		setTimeout(() => {
+			resolve(fallbackResult);
+		}, 4500);
+	});
+
+	const fetchFromDo = async (): Promise<TurnResult> => {
+		try {
+			const res = await stub.fetch(
+				`https://turn.internal/turn-cache?hint=${encodeURIComponent(roomHash)}`,
+			);
+			if (!res.ok) {
+				return fallbackResult;
+			}
+			return await res.json<TurnResult>();
+		} catch {
+			return fallbackResult;
+		}
+	};
+
+	const result = await Promise.race([fetchFromDo(), fallbackTimeout]);
+
+	if (result.turnEnabled && result.iceServers.length > 0) {
+		isolateTurnCache = {
+			iceServers: result.iceServers,
+			expiresAt: Date.now() + result.ttl * 1000,
+		};
+	}
+
+	return result;
+}
+
 async function handleIceServers(request: Request): Promise<Response> {
+	const startedAt = Date.now();
 	const headers = corsHeaders(request);
 	headers.set("Content-Type", "application/json");
 	headers.set("Cache-Control", "no-store");
@@ -66,87 +127,24 @@ async function handleIceServers(request: Request): Promise<Response> {
 		});
 	}
 
-	const keyId = env.TURN_KEY_ID;
-	const apiToken = env.TURN_KEY_API_TOKEN;
-	if (!keyId || !apiToken) {
-		return new Response(
-			JSON.stringify({
-				iceServers: FALLBACK_ICE_SERVERS,
-				turnEnabled: false,
-				ttl: 3600,
-			}),
-			{ status: 200, headers },
-		);
-	}
+	const result = await fetchTurnWithHardTimeout(roomHash);
+	console.log(
+		JSON.stringify({
+			event: "ice_servers_served",
+			turnEnabled: result.turnEnabled,
+			cached: result.cached,
+			durationMs: Date.now() - startedAt,
+		}),
+	);
 
-	const reqHeaders: Record<string, string> = {
-		Authorization: `Bearer ${apiToken}`,
-		"Content-Type": "application/json",
-	};
-	if (turnCookie) {
-		reqHeaders["Cookie"] = turnCookie;
-	}
-
-	try {
-		const turnRes = await fetch(
-			`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
-			{
-				method: "POST",
-				headers: reqHeaders,
-				body: JSON.stringify({
-					ttl: 86_400,
-					customIdentifier: `room_${roomHash.slice(0, 16)}`,
-				}),
-			},
-		);
-
-		const setCookie = turnRes.headers.get("Set-Cookie");
-		if (setCookie) {
-			turnCookie = setCookie.split(";")[0];
-		}
-
-		if (!turnRes.ok) {
-			console.warn(
-				JSON.stringify({
-					event: "turn_credential_error",
-					status: turnRes.status,
-				}),
-			);
-			return new Response(
-				JSON.stringify({
-					iceServers: FALLBACK_ICE_SERVERS,
-					turnEnabled: false,
-					ttl: 3600,
-				}),
-				{ status: 200, headers },
-			);
-		}
-
-		const data = await turnRes.json<IceServerResponse>();
-		return new Response(
-			JSON.stringify({
-				iceServers: data.iceServers,
-				turnEnabled: true,
-				ttl: 86_400,
-			}),
-			{ status: 200, headers },
-		);
-	} catch (error) {
-		console.error(
-			JSON.stringify({
-				event: "turn_fetch_exception",
-				message: error instanceof Error ? error.message : String(error),
-			}),
-		);
-		return new Response(
-			JSON.stringify({
-				iceServers: FALLBACK_ICE_SERVERS,
-				turnEnabled: false,
-				ttl: 3600,
-			}),
-			{ status: 200, headers },
-		);
-	}
+	return new Response(
+		JSON.stringify({
+			iceServers: result.iceServers,
+			turnEnabled: result.turnEnabled,
+			ttl: result.ttl,
+		}),
+		{ status: 200, headers },
+	);
 }
 
 export default {
@@ -161,7 +159,7 @@ export default {
 			return Response.json({
 				ok: true,
 				service: "purechord",
-				version: "1.0.0",
+				version: "1.0.1",
 			});
 		}
 

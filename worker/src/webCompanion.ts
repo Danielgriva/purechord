@@ -672,14 +672,23 @@ export function renderWebCompanionHtml(releasesUrl: string): string {
     setupMeters(localStream);
 
     const roomHash = await hashRoom(passcode);
-    const iceRes = await fetch("/api/ice-servers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomHash }),
-    });
-    const iceData = await iceRes.json();
+    let iceServers = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443", "stun:stun.l.google.com:19302"] }];
+    try {
+      const iceRes = await fetch("/api/ice-servers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomHash }),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
+      });
+      if (iceRes.ok) {
+        const iceData = await iceRes.json();
+        if (Array.isArray(iceData.iceServers) && iceData.iceServers.length > 0) {
+          iceServers = iceData.iceServers;
+        }
+      }
+    } catch {}
 
-    pc = new RTCPeerConnection({ iceServers: iceData.iceServers || [{ urls: "stun:stun.cloudflare.com:3478" }] });
+    pc = new RTCPeerConnection({ iceServers });
     for (const track of localStream.getTracks()) {
       pc.addTrack(track, localStream);
     }
