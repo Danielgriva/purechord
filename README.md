@@ -23,7 +23,8 @@ Standard call apps run Android's `VOICE_COMMUNICATION` pipeline, which forces ha
 
 ## Quick Start (2 People)
 
-1. Download **`PureChord-v1.0.0-release.apk`** from the [Latest GitHub Release](https://github.com/Danielgriva/purechord/releases/latest) on both Android phones and install it.
+1. **Direct 1-Tap APK Download (Android 8.0 – 16):**
+   - [**Download PureChord-v1.0.0-release.apk**](https://github.com/Danielgriva/purechord/raw/apk/PureChord-v1.0.0-release.apk) (or visit the [v1.0.0 Release Page](https://github.com/Danielgriva/purechord/releases/latest)) on both Android phones and install it.
 2. Both people enter the exact same **Private Room Passcode** (at least 4 characters).
 3. Tap **Enter Voice Studio** or **Enter HD Video Studio**.
 4. **Best Sound Tip**:
