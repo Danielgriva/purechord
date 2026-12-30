@@ -1,0 +1,23 @@
+# Signing & local config (never commit)
+android/signing.properties
+android/local.properties
+*.jks
+*.keystore
+
+# Android & Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+*.iml
+
+# Cloudflare Worker build & dependencies
+worker/node_modules/
+worker/.cloudflare/
+worker/.dev.vars*
+worker/.env*
+worker/dist/
+
+# OS files
+.DS_Store
+Thumbs.db
