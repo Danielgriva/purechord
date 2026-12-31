@@ -17,25 +17,64 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.purechord.app.MainActivity
+import com.purechord.app.PureChordApp
 import com.purechord.app.R
 
 class CallForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var floatingOverlay: FloatingCallOverlay? = null
+    private var isForegroundStarted: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        val engine = (application as PureChordApp).engine
+        floatingOverlay = FloatingCallOverlay(applicationContext, engine)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                floatingOverlay?.hide()
+                isForegroundStarted = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_SHOW_OVERLAY -> {
+                if (!isForegroundStarted) {
+                    promoteToForeground("Studio call active", includeCamera = false)
+                }
+                floatingOverlay?.show()
+                return START_NOT_STICKY
+            }
+
+            ACTION_HIDE_OVERLAY -> {
+                floatingOverlay?.hide()
+                return START_NOT_STICKY
+            }
         }
 
         val statusText = intent?.getStringExtra(EXTRA_STATUS) ?: "Studio Raw audio call active"
         val includeCamera = intent?.getBooleanExtra(EXTRA_VIDEO, false) == true
+        promoteToForeground(statusText, includeCamera)
+        acquireLocks()
+        return START_NOT_STICKY
+    }
 
+    override fun onDestroy() {
+        floatingOverlay?.hide()
+        floatingOverlay = null
+        isForegroundStarted = false
+        releaseLocks()
+        super.onDestroy()
+    }
+
+    private fun promoteToForeground(statusText: String, includeCamera: Boolean) {
         ensureNotificationChannel()
         val notification = buildNotification(statusText)
 
@@ -51,23 +90,18 @@ class CallForegroundService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, fullType)
+                isForegroundStarted = true
             } catch (_: Throwable) {
                 try {
                     startForeground(NOTIFICATION_ID, notification, baseType)
+                    isForegroundStarted = true
                 } catch (_: Throwable) {
                 }
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)
+            isForegroundStarted = true
         }
-
-        acquireLocks()
-        return START_NOT_STICKY
-    }
-
-    override fun onDestroy() {
-        releaseLocks()
-        super.onDestroy()
     }
 
     private fun hasPermission(permission: String): Boolean {
@@ -122,7 +156,7 @@ class CallForegroundService : Service() {
                 "Active Studio Session",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Keeps PureChord studio audio active when the screen is off."
+                description = "Keeps PureChord studio audio active when using other apps or with screen off."
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
@@ -155,6 +189,8 @@ class CallForegroundService : Service() {
         private const val NOTIFICATION_ID = 7001
         private const val ACTION_START = "com.purechord.app.action.START_CALL"
         private const val ACTION_STOP = "com.purechord.app.action.STOP_CALL"
+        private const val ACTION_SHOW_OVERLAY = "com.purechord.app.action.SHOW_OVERLAY"
+        private const val ACTION_HIDE_OVERLAY = "com.purechord.app.action.HIDE_OVERLAY"
         private const val EXTRA_STATUS = "extra_status"
         private const val EXTRA_VIDEO = "extra_video"
 
@@ -167,11 +203,38 @@ class CallForegroundService : Service() {
             ContextCompat.startForegroundService(context, intent)
         }
 
+        fun showOverlay(context: Context) {
+            val intent = Intent(context, CallForegroundService::class.java).apply {
+                action = ACTION_SHOW_OVERLAY
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+                try {
+                    ContextCompat.startForegroundService(context, intent)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun hideOverlay(context: Context) {
+            val intent = Intent(context, CallForegroundService::class.java).apply {
+                action = ACTION_HIDE_OVERLAY
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+            }
+        }
+
         fun stop(context: Context) {
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

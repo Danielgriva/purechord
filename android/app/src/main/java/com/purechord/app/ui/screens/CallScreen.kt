@@ -583,57 +583,50 @@ private fun PipCallContent(
                 label = "pip_audio",
             )
 
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(StudioColors.Surface)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .background(
-                                if (state.micMuted) StudioColors.Amber
-                                else if (state.phase == CallPhase.CONNECTED) StudioColors.LiveGreen
-                                else StudioColors.Amber,
-                                CircleShape,
-                            ),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.remoteName,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = StudioColors.Ivory,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (state.micMuted) {
-                                "Muted · ${formatElapsed(state.elapsedSeconds)}"
-                            } else if (state.phase == CallPhase.CONNECTED) {
-                                formatElapsed(state.elapsedSeconds)
-                            } else {
-                                "Waiting…"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = StudioColors.Stone,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                // Compact live 5-bar studio waveform visualizer
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(
+                            if (state.micMuted) StudioColors.Amber
+                            else if (state.phase == CallPhase.CONNECTED) StudioColors.LiveGreen
+                            else StudioColors.Amber,
+                            CircleShape,
+                        ),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = state.remoteName,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = StudioColors.Ivory,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (state.micMuted) {
+                        "Muted"
+                    } else if (state.phase == CallPhase.CONNECTED) {
+                        formatElapsed(state.elapsedSeconds)
+                    } else {
+                        "Waiting…"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioColors.Stone,
+                    maxLines = 1,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 Canvas(
                     modifier = Modifier
                         .width(34.dp)
-                        .height(22.dp),
+                        .height(20.dp),
                 ) {
                     val weights = listOf(0.45f, 0.85f, 1.0f, 0.8f, 0.5f)
                     val step = size.width / (weights.size - 1)

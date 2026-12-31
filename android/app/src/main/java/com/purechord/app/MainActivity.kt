@@ -11,10 +11,13 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.purechord.app.model.CallPhase
 import com.purechord.app.model.StudioCallState
+import com.purechord.app.service.CallForegroundService
 import com.purechord.app.ui.components.StudioSettingsSheet
 import com.purechord.app.ui.screens.CallScreen
 import com.purechord.app.ui.screens.LobbyScreen
@@ -43,8 +47,9 @@ class MainActivity : ComponentActivity() {
     private val viewModel: PureChordViewModel by viewModels()
 
     private val isInPipModeState = mutableStateOf(false)
-    private val pendingCameraRequestFromPip = mutableStateOf(false)
+    private val pendingCameraRequestFromMini = mutableStateOf(false)
     private var pipReceiverRegistered = false
+    private var requestingOverlayPermission = false
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -58,7 +63,7 @@ class MainActivity : ComponentActivity() {
                     if (currentVideoOn || hasPermission(Manifest.permission.CAMERA)) {
                         viewModel.toggleVideo(hasCameraPermission = true)
                     } else {
-                        pendingCameraRequestFromPip.value = true
+                        pendingCameraRequestFromMini.value = true
                         val bringFront = Intent(this@MainActivity, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                         }
@@ -85,13 +90,14 @@ class MainActivity : ComponentActivity() {
         )
 
         registerPipReceiver()
+        consumeExtraCameraRequest(intent)
 
         setContent {
             PureChordTheme {
                 val context = LocalContext.current
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 val isInPipMode by isInPipModeState
-                val requestCamFromPip by pendingCameraRequestFromPip
+                val requestCamFromMini by pendingCameraRequestFromMini
                 var showSettingsSheet by remember { mutableStateOf(false) }
                 var pendingJoinAfterPerms by remember { mutableStateOf(false) }
                 var pendingCameraToggleAfterPerms by remember { mutableStateOf(false) }
@@ -121,10 +127,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // If user tapped "Open Cam" inside PiP before granting camera permission, prompt right away.
-                LaunchedEffect(requestCamFromPip, isInPipMode) {
-                    if (requestCamFromPip && !isInPipMode) {
-                        pendingCameraRequestFromPip.value = false
+                // If user tapped "Open Cam" while minimized before granting Camera permission, prompt right away.
+                LaunchedEffect(requestCamFromMini, isInPipMode) {
+                    if (requestCamFromMini && !isInPipMode) {
+                        pendingCameraRequestFromMini.value = false
                         if (hasPermission(Manifest.permission.CAMERA)) {
                             viewModel.toggleVideo(hasCameraPermission = true)
                         } else {
@@ -134,14 +140,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Dismiss bottom sheet automatically when minimizing into PiP.
                 LaunchedEffect(isInPipMode) {
                     if (isInPipMode && showSettingsSheet) {
                         showSettingsSheet = false
                     }
                 }
 
-                // Keep Android PiP aspect ratio, auto-enter flag, and 3 RemoteActions synced live.
+                // Keep fallback PiP params synced (disabled automatically once tiny overlay permission is granted).
                 LaunchedEffect(
                     state.phase,
                     state.micMuted,
@@ -232,7 +237,7 @@ class MainActivity : ComponentActivity() {
                         onSwitchCamera = viewModel::switchCamera,
                         onToggleCommSpeaker = viewModel::toggleCommSpeakerRoute,
                         onOpenMixer = { showSettingsSheet = true },
-                        onEnterPip = { enterPipIfInCall() },
+                        onEnterPip = { minimizeCall() },
                         onHangUp = viewModel::leaveSession,
                     )
                 }
@@ -249,6 +254,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        consumeExtraCameraRequest(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        requestingOverlayPermission = false
+        CallForegroundService.hideOverlay(this)
+        updatePipParams(viewModel.uiState.value)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inCall = viewModel.uiState.value.phase != CallPhase.LOBBY
+        if (inCall &&
+            !isChangingConfigurations &&
+            !isInPictureInPictureMode &&
+            !requestingOverlayPermission &&
+            Settings.canDrawOverlays(this)
+        ) {
+            // Show ultra-small vertical floating pill automatically when switching to another app.
+            CallForegroundService.showOverlay(this)
+        }
+    }
+
     override fun onDestroy() {
         if (pipReceiverRegistered) {
             try {
@@ -262,9 +293,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Android 8-11 auto-enter PiP when user presses Home or switches apps during a call.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            enterPipIfInCall()
+        val inCall = viewModel.uiState.value.phase != CallPhase.LOBBY
+        if (!inCall || requestingOverlayPermission) return
+        if (Settings.canDrawOverlays(this)) {
+            // Prefer ultra-small custom vertical overlay over bulky OS PiP.
+            CallForegroundService.showOverlay(this)
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            enterVerticalPipFallback()
         }
     }
 
@@ -276,11 +311,47 @@ class MainActivity : ComponentActivity() {
         isInPipModeState.value = isInPictureInPictureMode
     }
 
+    private fun consumeExtraCameraRequest(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_CAMERA_FROM_OVERLAY, false) == true) {
+            intent.removeExtra(EXTRA_REQUEST_CAMERA_FROM_OVERLAY)
+            pendingCameraRequestFromMini.value = true
+        }
+    }
+
+    private fun minimizeCall() {
+        val state = viewModel.uiState.value
+        if (state.phase == CallPhase.LOBBY) return
+
+        if (Settings.canDrawOverlays(this)) {
+            // Show tiny 48dp vertical floating overlay and drop directly to previous app / home.
+            CallForegroundService.showOverlay(this)
+            moveTaskToBack(true)
+        } else {
+            // Prompt once for "Display over other apps" so the ultra-small vertical mini bar works.
+            requestingOverlayPermission = true
+            Toast.makeText(
+                this,
+                "Allow 'Display over other apps' for the small vertical mini call bar",
+                Toast.LENGTH_LONG,
+            ).show()
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName"),
+                )
+                startActivity(settingsIntent)
+            } catch (_: Throwable) {
+                requestingOverlayPermission = false
+                enterVerticalPipFallback()
+            }
+        }
+    }
+
     private fun supportsPip(): Boolean {
         return packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
-    private fun enterPipIfInCall() {
+    private fun enterVerticalPipFallback() {
         if (!supportsPip()) return
         val state = viewModel.uiState.value
         if (state.phase == CallPhase.LOBBY) return
@@ -300,13 +371,14 @@ class MainActivity : ComponentActivity() {
 
     private fun buildPipParams(state: StudioCallState): PictureInPictureParams {
         val inCall = state.phase != CallPhase.LOBBY
+        val useOverlayInstead = Settings.canDrawOverlays(this)
         val anyCameraOn = state.remoteVideoActive || state.videoEnabled
 
-        // Compact sleek bar when both cameras are off; portrait video window when any camera is on.
+        // Fallback PiP is also vertical (smallest compact vertical ratio allowed by Android).
         val aspectRatio = if (anyCameraOn) {
-            Rational(3, 4)
+            Rational(9, 16)
         } else {
-            Rational(239, 100)
+            Rational(100, 185)
         }
 
         val builder = PictureInPictureParams.Builder()
@@ -314,15 +386,13 @@ class MainActivity : ComponentActivity() {
             .setActions(if (inCall) buildPipActions(state) else emptyList())
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(inCall)
+            // Disable bulky OS PiP auto-enter once our tiny vertical overlay permission is granted.
+            builder.setAutoEnterEnabled(inCall && !useOverlayInstead && !requestingOverlayPermission)
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }
 
-    /**
-     * Strictly 3 controls when minimized: Mute, Open/Close Cam, and Hang Up.
-     */
     private fun buildPipActions(state: StudioCallState): List<RemoteAction> {
         val muteAction = RemoteAction(
             Icon.createWithResource(
@@ -385,6 +455,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_REQUEST_CAMERA_FROM_OVERLAY = "extra_request_camera_from_overlay"
         private const val ACTION_PIP_TOGGLE_MUTE = "com.purechord.app.PIP_TOGGLE_MUTE"
         private const val ACTION_PIP_TOGGLE_CAMERA = "com.purechord.app.PIP_TOGGLE_CAMERA"
         private const val ACTION_PIP_HANG_UP = "com.purechord.app.PIP_HANG_UP"

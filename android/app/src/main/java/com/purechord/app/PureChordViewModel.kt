@@ -19,10 +19,7 @@ class PureChordViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val prefs = application.getSharedPreferences("purechord_studio_prefs", Context.MODE_PRIVATE)
 
-    private val engine = PureChordEngine(
-        appContext = application.applicationContext,
-        signalingBaseUrl = BuildConfig.SIGNALING_BASE_URL,
-    )
+    private val engine: PureChordEngine = (application as PureChordApp).engine
 
     val uiState: StateFlow<StudioCallState> = engine.state
     val eglBaseContext: EglBase.Context get() = engine.eglBase.eglBaseContext
@@ -136,7 +133,7 @@ class PureChordViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
-        engine.release()
+        // Engine lifecycle is owned by PureChordApp & CallForegroundService while in a call.
         super.onCleared()
     }
 
