@@ -118,8 +118,10 @@ class PureChordViewModel(application: Application) : AndroidViewModel(applicatio
     fun switchCamera() = engine.switchCamera()
     fun setListenerGain(gain: Float) = engine.setListenerGain(gain)
     fun toggleCommSpeakerRoute() = engine.toggleCommSpeakerRoute()
-    fun attachLocalVideoSink(sink: VideoSink?) = engine.attachLocalVideoSink(sink)
-    fun attachRemoteVideoSink(sink: VideoSink?) = engine.attachRemoteVideoSink(sink)
+    fun attachLocalVideoSink(sink: VideoSink) = engine.attachLocalVideoSink(sink)
+    fun detachLocalVideoSink(sink: VideoSink) = engine.detachLocalVideoSink(sink)
+    fun attachRemoteVideoSink(sink: VideoSink) = engine.attachRemoteVideoSink(sink)
+    fun detachRemoteVideoSink(sink: VideoSink) = engine.detachRemoteVideoSink(sink)
 
     private fun persistSettings(settings: StudioSettings) {
         prefs.edit()

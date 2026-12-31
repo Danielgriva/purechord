@@ -22,13 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -313,7 +313,7 @@ fun LobbyScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(
-                imageVector = if (hw.headphonesConnected) Icons.Rounded.Headphones else Icons.Rounded.VolumeUp,
+                imageVector = if (hw.headphonesConnected) Icons.Rounded.Headphones else Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = null,
                 tint = if (hw.headphonesConnected) StudioColors.LiveGreen else StudioColors.Amber,
                 modifier = Modifier.size(20.dp),

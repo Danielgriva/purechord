@@ -136,6 +136,15 @@ class PureChordEngine(
     private var lastLocalMeterMs = 0L
     private var lastRemoteMeterMs = 0L
 
+    @Volatile
+    private var remoteVideoSignaledEnabled: Boolean? = null
+
+    private val remoteFrameDetectorSink = VideoSink { _ ->
+        if (remoteVideoSignaledEnabled != false && !_state.value.remoteVideoActive) {
+            _state.update { it.copy(remoteVideoActive = true) }
+        }
+    }
+
     private val remoteAudioSink = AudioTrackSink { audioData: ByteBuffer, bitsPerSample: Int, _: Int, channelCount: Int, numberOfFrames: Int, _: Long ->
         val now = System.currentTimeMillis()
         if (now - lastRemoteMeterMs < 45) return@AudioTrackSink
@@ -178,22 +187,44 @@ class PureChordEngine(
         }
     }
 
-    fun attachLocalVideoSink(sink: VideoSink?) {
+    fun attachLocalVideoSink(sink: VideoSink) {
         rtcExecutor.execute {
-            localVideoSink?.let { old -> localVideoTrack?.removeSink(old) }
+            val prev = localVideoSink
+            if (prev === sink) return@execute
+            if (prev != null) {
+                localVideoTrack?.removeSink(prev)
+            }
             localVideoSink = sink
-            if (sink != null) {
-                localVideoTrack?.addSink(sink)
+            localVideoTrack?.addSink(sink)
+        }
+    }
+
+    fun detachLocalVideoSink(sink: VideoSink) {
+        rtcExecutor.execute {
+            localVideoTrack?.removeSink(sink)
+            if (localVideoSink === sink) {
+                localVideoSink = null
             }
         }
     }
 
-    fun attachRemoteVideoSink(sink: VideoSink?) {
+    fun attachRemoteVideoSink(sink: VideoSink) {
         rtcExecutor.execute {
-            remoteVideoSink?.let { old -> remoteVideoTrack?.removeSink(old) }
+            val prev = remoteVideoSink
+            if (prev === sink) return@execute
+            if (prev != null) {
+                remoteVideoTrack?.removeSink(prev)
+            }
             remoteVideoSink = sink
-            if (sink != null) {
-                remoteVideoTrack?.addSink(sink)
+            remoteVideoTrack?.addSink(sink)
+        }
+    }
+
+    fun detachRemoteVideoSink(sink: VideoSink) {
+        rtcExecutor.execute {
+            remoteVideoTrack?.removeSink(sink)
+            if (remoteVideoSink === sink) {
+                remoteVideoSink = null
             }
         }
     }
@@ -724,11 +755,15 @@ class PureChordEngine(
             }
 
             is VideoTrack -> {
+                remoteVideoTrack?.removeSink(remoteFrameDetectorSink)
                 remoteVideoSink?.let { sink -> remoteVideoTrack?.removeSink(sink) }
                 remoteVideoTrack = track
                 track.setEnabled(true)
+                track.addSink(remoteFrameDetectorSink)
                 remoteVideoSink?.let { sink -> track.addSink(sink) }
-                _state.update { it.copy(remoteVideoActive = true) }
+                if (remoteVideoSignaledEnabled == true) {
+                    _state.update { it.copy(remoteVideoActive = true) }
+                }
             }
         }
     }
@@ -820,6 +855,8 @@ class PureChordEngine(
 
             is SignalingEvent.PeerLeft -> {
                 remotePeerPresent = false
+                remoteVideoSignaledEnabled = null
+                remoteVideoTrack?.removeSink(remoteFrameDetectorSink)
                 remoteVideoSink?.let { sink -> remoteVideoTrack?.removeSink(sink) }
                 remoteVideoTrack = null
                 remoteAudioTrack?.removeSink(remoteAudioSink)
@@ -858,6 +895,9 @@ class PureChordEngine(
             }
 
             is SignalingEvent.RemoteMediaState -> {
+                if (event.videoEnabled != null) {
+                    remoteVideoSignaledEnabled = event.videoEnabled
+                }
                 _state.update { current ->
                     current.copy(
                         remoteMicMuted = event.micMuted ?: current.remoteMicMuted,
@@ -1220,10 +1260,12 @@ class PureChordEngine(
         isSettingRemoteAnswerPending = false
         if (fullReset) {
             remotePeerPresent = false
+            remoteVideoSignaledEnabled = null
         }
 
         remoteAudioTrack?.removeSink(remoteAudioSink)
         remoteAudioTrack = null
+        remoteVideoTrack?.removeSink(remoteFrameDetectorSink)
         remoteVideoSink?.let { sink -> remoteVideoTrack?.removeSink(sink) }
         remoteVideoTrack = null
 

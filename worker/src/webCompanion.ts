@@ -816,6 +816,14 @@ export function renderWebCompanionHtml(releasesUrl: string): string {
           } catch (err) {
             if (!ignoreOffer) console.warn(err);
           }
+        } else if (p.kind === "media-state") {
+          if (p.videoEnabled === false) {
+            $("remoteVideo").style.display = "none";
+            $("audioStage").style.display = "flex";
+          } else if (p.videoEnabled === true && $("remoteVideo").srcObject) {
+            $("remoteVideo").style.display = "block";
+            $("audioStage").style.display = "none";
+          }
         }
       }
     };
@@ -873,6 +881,7 @@ export function renderWebCompanionHtml(releasesUrl: string): string {
     localStream.getAudioTracks().forEach(t => { t.enabled = !micMuted; });
     $("muteBtn").textContent = micMuted ? "Unmute Mic" : "Mute Mic";
     $("muteBtn").classList.toggle("muted", micMuted);
+    sendSignal({ kind: "media-state", micMuted, videoEnabled: localStream.getVideoTracks().length > 0 });
   };
   $("camBtn").onclick = async () => {
     if (!pc || !localStream) return;
@@ -884,6 +893,7 @@ export function renderWebCompanionHtml(releasesUrl: string): string {
       if (sender) pc.removeTrack(sender);
       $("localVideo").style.display = "none";
       $("camBtn").textContent = "Enable Video";
+      sendSignal({ kind: "media-state", micMuted, videoEnabled: false });
     } else {
       const vStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
       const vTrack = vStream.getVideoTracks()[0];
@@ -892,6 +902,7 @@ export function renderWebCompanionHtml(releasesUrl: string): string {
       $("localVideo").srcObject = localStream;
       $("localVideo").style.display = "block";
       $("camBtn").textContent = "Disable Video";
+      sendSignal({ kind: "media-state", micMuted, videoEnabled: true });
     }
   };
   $("gainSlider").oninput = (e) => {

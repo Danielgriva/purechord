@@ -40,14 +40,23 @@ class CallForegroundService : Service() {
         val notification = buildNotification(statusText)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            var baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                baseType = baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
-            if (includeCamera && hasPermission(Manifest.permission.CAMERA)) {
-                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            val fullType = if (includeCamera && hasPermission(Manifest.permission.CAMERA)) {
+                baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            } else {
+                baseType
             }
-            startForeground(NOTIFICATION_ID, notification, serviceType)
+            try {
+                startForeground(NOTIFICATION_ID, notification, fullType)
+            } catch (_: Throwable) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, baseType)
+                } catch (_: Throwable) {
+                }
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
